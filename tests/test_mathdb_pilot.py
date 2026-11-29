@@ -5,10 +5,12 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import sys
 import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
 SPEC = importlib.util.spec_from_file_location("mathdb_pilot", ROOT / "scripts/mathdb_pilot.py")
 pilot = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(pilot)
@@ -27,13 +29,34 @@ class PilotTests(unittest.TestCase):
             shutil.copytree(ROOT / location, root / location)
 
     def register_row(self, root, location, category, jsp="JSP-000001", claimant="Test contributor"):
-        count = 10 if location == "candidates" else 9
-        values = [f"[{jsp}](../problems/catalog-0001-0100.md#{jsp})",
-                  category, claimant, "mathdb"] + ["test evidence"]*(count-4)
+        path = root / location / "README.md"
+        content = path.read_text(encoding="utf-8")
+        if location == "candidates":
+            if category == "Exposition":
+                lines = []
+                for line in content.splitlines():
+                    if line.startswith("| ") and len(line.split("|")[1:-1]) == 5:
+                        if line.startswith("| Problem ID"):
+                            line += " Exposition review start (UTC) | Exposition author |"
+                        elif line.startswith("| ---"):
+                            line += " --- | --- |"
+                        else:
+                            line += "  |  |"
+                    lines.append(line)
+                content = "\n".join(lines) + "\n"
+            count = 7 if "| Exposition author |" in content else 5
+            values = [f"[{jsp}](../problems/catalog-0001-0100.md#{jsp})"] + [""]*(count-1)
+            offset = {"Solution": 1, "Lean": 3, "Exposition": 5}[category]
+            values[offset:offset+2] = ["Pending actual publication", claimant]
+        else:
+            count = 5
+            role = {"Solution": "Mathematical solution",
+                    "Lean": "Lean formalization"}.get(category, category)
+            values = [f"[{jsp}](../problems/catalog-0001-0100.md#{jsp})",
+                      role, claimant, "2026-10-01", "2026-10-15"]
         row = "| " + " | ".join(values) + " |\n"
         separator = "| " + " | ".join(["---"]*count) + " |\n"
-        path = root / location / "README.md"
-        path.write_text(path.read_text().replace(separator, separator+row, 1))
+        path.write_text(content.replace(separator, separator+row, 1), encoding="utf-8")
         return row
 
     def test_approved_cohort_and_deduplication(self):
@@ -139,15 +162,15 @@ class PilotTests(unittest.TestCase):
             self.copy_fixture(root)
             pilot.synchronize(root)
             page = root / "problems/mathdb-pilot.md"
-            page.write_text(page.read_text() + "Changed mapping\n")
+            page.write_text(page.read_text(encoding="utf-8") + "Changed mapping\n", encoding="utf-8")
             with self.assertRaises(pilot.InvalidPilot):
                 pilot.synchronize(root)
             pilot.synchronize(root, write=True)
             pilot.synchronize(root)
             index = root / "problems/README.md"
-            index.write_text(index.read_text().replace(
+            index.write_text(index.read_text(encoding="utf-8").replace(
                 f"| {pilot.ELIGIBILITY} |  |  |",
-                f"| {pilot.ELIGIBILITY} | Candidate |  |", 1))
+                f"| {pilot.ELIGIBILITY} | Candidate |  |", 1), encoding="utf-8")
             with self.assertRaises(pilot.InvalidPilot):
                 pilot.synchronize(root)
 
@@ -155,7 +178,7 @@ class PilotTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.copy_fixture(root)
-            original_index = (root / "problems/README.md").read_text()
+            original_index = (root / "problems/README.md").read_text(encoding="utf-8")
             row = self.register_row(root, "candidates", "Exposition")
             states = pilot.claim_states(root, self.manifest)
             self.assertEqual(states["JSP-000001"], {
@@ -165,17 +188,17 @@ class PilotTests(unittest.TestCase):
                 pilot.synchronize(root)
             pilot.synchronize(root, write=True)
             pilot.synchronize(root)
-            self.assertEqual(original_index, (root / "problems/README.md").read_text())
-            self.assertIn(" |  |  | Candidate |", (root / "problems/mathdb-pilot.md").read_text())
+            self.assertEqual(original_index, (root / "problems/README.md").read_text(encoding="utf-8"))
+            self.assertIn(" |  |  | Candidate |", (root / "problems/mathdb-pilot.md").read_text(encoding="utf-8"))
             candidates = root / "candidates/README.md"
-            candidates.write_text(candidates.read_text().replace(row, "", 1))
+            candidates.write_text(candidates.read_text(encoding="utf-8").replace(row, "", 1), encoding="utf-8")
             self.register_row(root, "awards", "Exposition")
             pilot.synchronize(root, write=True)
             pilot.synchronize(root)
             self.assertEqual(pilot.claim_states(root, self.manifest)["JSP-000001"], {
                 "Solution": "", "Lean": "", "Exposition": "Awarded"})
-            self.assertEqual(original_index, (root / "problems/README.md").read_text())
-            self.assertIn(" |  |  | Awarded |", (root / "problems/mathdb-pilot.md").read_text())
+            self.assertEqual(original_index, (root / "problems/README.md").read_text(encoding="utf-8"))
+            self.assertIn(" |  |  | Awarded |", (root / "problems/mathdb-pilot.md").read_text(encoding="utf-8"))
 
     def test_solution_and_lean_records_do_not_claim_exposition(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -188,12 +211,79 @@ class PilotTests(unittest.TestCase):
             pilot.synchronize(root, write=True)
             pilot.synchronize(root)
 
-    def test_out_of_scope_or_unknown_category_cannot_create_status(self):
-        for category, jsp in (("Exposition", "JSP-000011"), ("Both", "JSP-000001")):
+    def test_unknown_award_category_cannot_create_status(self):
+        for jsp in ("JSP-000001", "JSP-000011"):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 self.copy_fixture(root)
-                self.register_row(root, "candidates", category, jsp)
+                self.register_row(root, "awards", "Both", jsp)
+                with self.assertRaises(pilot.InvalidPilot):
+                    pilot.claim_states(root, self.manifest)
+
+    def test_shared_awards_separate_legacy_and_pilot_roles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.copy_fixture(root)
+            self.register_row(root, "awards", "Solution", "JSP-000011")
+            for category in ("Solution", "Lean", "Exposition"):
+                self.register_row(root, "awards", category)
+            states = pilot.claim_states(root, self.manifest)
+            self.assertNotIn("JSP-000011", states)
+            self.assertNotIn("JSP-000110", states)
+            self.assertEqual(states["JSP-000001"], {
+                "Solution": "Awarded", "Lean": "Awarded", "Exposition": "Awarded"})
+            pilot.synchronize(root, write=True)
+            pilot.synchronize(root)
+
+    def test_malformed_awards_cannot_silently_remove_awarded_state(self):
+        for old, new in (("## Award register", "## Unknown register"),
+                         ("| Recipients |", "| Unknown column |"),
+                         ("| Mathematical solution |", "| Both |"),
+                         ("| 2026-10-15 |", "|  |"),
+                         ("| 2026-10-15 |", "| 2026-10-15 | extra |")):
+            with self.subTest(old=old, new=new), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.copy_fixture(root)
+                self.register_row(root, "awards", "Solution")
+                path = root / "awards/README.md"
+                path.write_text(path.read_text().replace(old, new, 1))
+                with self.assertRaises(pilot.InvalidPilot):
+                    pilot.claim_states(root, self.manifest)
+
+    def test_shared_register_keeps_legacy_candidates_outside_pilot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.copy_fixture(root)
+            self.register_row(root, "candidates", "Solution", "JSP-000011")
+            self.register_row(root, "candidates", "Lean")
+            states = pilot.claim_states(root, self.manifest)
+            self.assertNotIn("JSP-000011", states)
+            self.assertEqual(states["JSP-000001"], {
+                "Solution": "", "Lean": "Candidate", "Exposition": ""})
+
+    def test_award_link_in_shared_register_is_not_an_active_candidate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.copy_fixture(root)
+            row = self.register_row(root, "candidates", "Solution")
+            path = root / "candidates/README.md"
+            path.write_text(path.read_text().replace(row, row.replace(
+                "Pending actual publication | Test contributor",
+                " | [Awarded](../awards/README.md#award-register)")))
+            self.register_row(root, "awards", "Solution")
+            self.assertEqual(pilot.claim_states(root, self.manifest)["JSP-000001"], {
+                "Solution": "Awarded", "Lean": "", "Exposition": ""})
+
+    def test_malformed_shared_register_cannot_silently_remove_candidate_state(self):
+        for old, new in (("## Candidate register", "## Unknown register"),
+                         ("| Lean formalizer |", "| Unknown role |"),
+                         (" | Pending actual publication |", " |  |")):
+            with self.subTest(old=old), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                self.copy_fixture(root)
+                self.register_row(root, "candidates", "Lean")
+                path = root / "candidates/README.md"
+                path.write_text(path.read_text().replace(old, new, 1))
                 with self.assertRaises(pilot.InvalidPilot):
                     pilot.claim_states(root, self.manifest)
 
@@ -201,7 +291,8 @@ class PilotTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.copy_fixture(root)
-            self.register_row(root, "candidates", "Exposition")
+            self.register_row(root, "candidates", "Exposition", claimant=
+                              "[Test contributor](https://github.com/TheJustinSunPrize/awards/issues/123)")
             self.register_row(root, "awards", "Exposition")
             with self.assertRaises(pilot.InvalidPilot):
                 pilot.claim_states(root, self.manifest)
@@ -220,9 +311,9 @@ class PilotTests(unittest.TestCase):
             root = Path(directory)
             self.copy_fixture(root)
             index = root / "problems/README.md"
-            index.write_text(index.read_text().replace(
+            index.write_text(index.read_text(encoding="utf-8").replace(
                 "| Solver claim status | Lean claim status |",
-                "| Solver claim status Lean claim status |", 1))
+                "| Solver claim status Lean claim status |", 1), encoding="utf-8")
             with self.assertRaises(pilot.InvalidPilot):
                 pilot.synchronize(root)
 

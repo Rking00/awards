@@ -174,10 +174,12 @@ an award. Use the [MathDB claim form](../.github/ISSUE_TEMPLATE/claim-reward-mat
 ## 4. Public review for each category
 
 Administrators publish accepted categories in the
-[candidate register](../candidates/README.md#mathdb-pilot-candidates), linking the
-claim, MathDB problem, fixed material and verification/committee evidence. Record
-explicit UTC start and scheduled end, separated by 14 full days, and the rule
-version. Public review starts at the category's actual candidate publication,
+[candidate register](../candidates/README.md#candidate-register), using the
+corresponding contribution columns and linking claimant names to the claim. Keep
+the MathDB problem, fixed material, verification/committee evidence and rule
+version in the linked claim or registration PR. Record the explicit UTC start in
+the register and the scheduled end 14 full days later in the linked record.
+Public review starts at the category's actual candidate publication,
 not at submission, verification, issue creation, email or a historical PR merge.
 
 **Accepted Solution and Exposition contributions may be claimed and publicly
@@ -209,8 +211,12 @@ confirm current verification of a complete Lean formalization for that problem,
 including any explicitly adopted external verification record.
 
 Publish the confirmed category in the
-[award register](../awards/README.md#mathdb-pilot-awards), retain its completed
-public-review dates, evidence and claim links, and update the candidate record.
+[shared Award register](../awards/README.md#award-register), using one row per
+contribution type: Mathematical solution (Solution), Lean formalization (Lean),
+or Exposition. Retain the completed public-review dates and link recipients to
+their claim issues. Keep the rules version, fixed evidence, announcement,
+candidate history and team-confirmed payment status in those linked records,
+and update the candidate register.
 Keep other categories pending as appropriate. Record **announced / awaiting
 payment** separately from **paid**; only a team-confirmed payment result permits
 the latter. Closing an issue or reaching the review end is not payment evidence.

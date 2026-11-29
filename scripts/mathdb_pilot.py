@@ -12,6 +12,9 @@ from pathlib import Path
 import re
 import sys
 
+from candidate_register import candidate_records, public_name
+from award_register import award_records
+
 ROOT = Path(__file__).resolve().parents[1]
 BEGIN = "<!-- BEGIN MathDB pilot metadata -->"
 END = "<!-- END MathDB pilot metadata -->"
@@ -29,6 +32,15 @@ class InvalidPilot(ValueError):
 def require(condition, message):
     if not condition:
         raise InvalidPilot(message)
+
+
+def is_safe_relative(path, root):
+    """Check that path resolves safely inside root across Python versions."""
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except (ValueError, AttributeError):
+        return False
 
 
 def unique_object(pairs):
@@ -50,7 +62,7 @@ def https_link(value, label):
 
 
 def load_manifest(root=ROOT):
-    value = json.loads((root / "problems/mathdb-pilot.json").read_text(),
+    value = json.loads((root / "problems/mathdb-pilot.json").read_text(encoding="utf-8"),
                        object_pairs_hook=unique_object)
     validate_manifest(value, root)
     return value
@@ -95,8 +107,8 @@ def validate_manifest(value, root=ROOT):
             r"problems/catalog-\d{4}-\d{4}\.md", p["catalog"]), "Unsafe catalog path")
         path = root / p["catalog"]
         require(path.is_file() and not path.is_symlink() and
-                path.resolve().is_relative_to(root.resolve()), "Missing/unsafe catalog")
-        require(f"## {jsp} · {p['title']}\n" in path.read_text(),
+                is_safe_relative(path, root), "Missing/unsafe catalog")
+        require(f"## {jsp} · {p['title']}\n" in path.read_text(encoding="utf-8"),
                 f"Missing/mismatched catalog heading: {jsp}")
         m = p["mathdb"]
         require(isinstance(m, dict) and set(m) == {"status", "id", "url", "title",
@@ -157,39 +169,26 @@ def claim_states(root, value):
     states = {p["jsp"]: {category: "" for category in CATEGORIES}
               for p in value["problems"]}
     records = {}
-    for location, section, status in (
-            ("candidates", "MathDB pilot candidates", "Candidate"),
-            ("awards", "MathDB pilot awards", "Awarded")):
-        path = root / location / "README.md"
-        require(path.is_file() and not path.is_symlink() and
-                path.resolve().is_relative_to(root.resolve()), "Missing/unsafe public register")
-        content = path.read_text()
-        marker = f"### {section}\n"
-        require(content.count(marker) == 1, "Missing/duplicate MathDB register section")
-        content = content.split(marker, 1)[1]
-        content = re.split(r"(?m)^#{1,3} ", content, maxsplit=1)[0]
-        for line in content.splitlines():
-            if not line.startswith("| "):
-                continue
-            cells = [cell.strip() for cell in line.split("|")[1:-1]]
-            require(cells, "Empty public register row")
-            if cells[0] == "Problem ID" or all(cell == "---" for cell in cells):
-                continue
-            require(len(cells) == (10 if location == "candidates" else 9),
-                    "Incorrect public register columns")
-            identifier = re.fullmatch(r"\[(JSP-\d{6})\]\([^\s]+\)", cells[0])
-            require(identifier and identifier[1] in states, "Register contains an out-of-scope JSP")
-            jsp, category = identifier[1], cells[1]
-            require(category in CATEGORIES, "Unknown pilot contribution category")
-            require(cells[3] == value["rules_version"], "Public register rules-version mismatch")
-            record_key = (jsp, category, cells[2])
-            require(records.get(record_key) in {None, status},
-                    "The same claimant/category cannot be both active candidate and awarded")
-            records[record_key] = status
-            # The problem-level cell records an announced award's existence;
-            # coauthors' individual pending conditions remain in the registers.
-            if states[jsp][category] != "Awarded":
-                states[jsp][category] = status
+    try:
+        candidates = candidate_records(root)
+        awards = award_records(root)
+    except (OSError, ValueError) as error:
+        raise InvalidPilot(str(error)) from error
+    for jsp, category, claimant in candidates:
+        if jsp in states:
+            records[(jsp, category, public_name(claimant))] = "Candidate"
+            states[jsp][category] = "Candidate"
+    for jsp, category, claimant in awards:
+        if jsp not in states:
+            continue
+        record_key = (jsp, category, public_name(claimant))
+        require(records.get(record_key) in {None, "Awarded"},
+                "The same claimant/category cannot be both active candidate and awarded")
+        records[record_key] = "Awarded"
+        # The problem-level cell records an announced award's existence;
+        # coauthors' individual pending conditions remain in the registers.
+        if states[jsp][category] != "Awarded":
+            states[jsp][category] = "Awarded"
     return states
 
 
@@ -218,12 +217,12 @@ def render(value, states):
 def verify_catalog_index(root, value, states, check_states=True):
     headings = []
     for path in sorted((root / "problems").glob("catalog-*.md")):
-        headings += re.findall(r"^## (JSP-\d{6}) · (.+)$", path.read_text(), re.M)
+        headings += re.findall(r"^## (JSP-\d{6}) · (.+)$", path.read_text(encoding="utf-8"), re.M)
     ids = [jsp for jsp, _ in headings]
     require(len(ids) == len(set(ids)), "Duplicate catalog JSP")
     require(sorted(ids) == [f"JSP-{i:06d}" for i in range(1, len(ids)+1)],
             "Catalog numbering is not consecutive")
-    index = (root / "problems/README.md").read_text()
+    index = (root / "problems/README.md").read_text(encoding="utf-8")
     expected_header = "| " + " | ".join(INDEX_COLUMNS) + " |"
     headers = re.findall(r"^\| No\. \|.*$", index, re.M)
     require(headers and all(header == expected_header for header in headers),
@@ -233,7 +232,7 @@ def verify_catalog_index(root, value, states, check_states=True):
     for row in re.findall(r"^\| JSP-\d{6} \|.*$", index, re.M):
         require(len(row.split("|")[1:-1]) == len(INDEX_COLUMNS), "Index row/column mismatch")
     for p in value["problems"]:
-        text = (root / p["catalog"]).read_text()
+        text = (root / p["catalog"]).read_text(encoding="utf-8")
         start = text.index(f"## {p['jsp']} · ")
         end = text.find('\n<a id=', start)
         block = text[start:end if end >= 0 else None]
@@ -256,7 +255,7 @@ def synchronize(root=ROOT, write=False):
     states = claim_states(root, value)
     verify_catalog_index(root, value, states, check_states=not write)
     index_path = root / "problems/README.md"
-    index_lines = index_path.read_text().splitlines()
+    index_lines = index_path.read_text(encoding="utf-8").splitlines()
     for i, line in enumerate(index_lines):
         match = re.match(r"^\| (JSP-\d{6}) \|", line)
         if match and match[1] in states:
@@ -266,7 +265,7 @@ def synchronize(root=ROOT, write=False):
     catalogs = {}
     for p in value["problems"]:
         path = root / p["catalog"]
-        text = catalogs.get(path, path.read_text())
+        text = catalogs.get(path, path.read_text(encoding="utf-8"))
         start = text.index(f"## {p['jsp']} · ")
         end = text.find('\n<a id=', start)
         if end < 0:
@@ -287,9 +286,9 @@ def synchronize(root=ROOT, write=False):
                index_path: "\n".join(index_lines)+"\n"}
     for path, expected in outputs.items():
         if write:
-            path.write_text(expected)
+            path.write_text(expected, encoding="utf-8")
         else:
-            require(path.is_file() and path.read_text() == expected,
+            require(path.is_file() and path.read_text(encoding="utf-8") == expected,
                     f"Generated mapping drift: {path.relative_to(root)}; run build")
     return len(value["problems"])
 
